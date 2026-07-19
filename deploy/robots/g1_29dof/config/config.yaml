@@ -14,6 +14,9 @@ FSM:
     Mimic_Gangnam_Style:
       id: 102
       type: Mimic
+    Mimic_Dance1_Custom:
+      id: 103
+      type: Mimic
 
   Passive:
     transitions: 
@@ -65,6 +68,7 @@ FSM:
       Passive: LT + B.on_pressed
       Mimic_Dance_102: LT(2s) + down.on_pressed
       Mimic_Gangnam_Style: LT(2s) + left.on_pressed
+      Mimic_Dance1_Custom: LT(2s) + right.on_pressed
 
     policy_dir: config/policy/velocity
     # policy_dir: ../../../logs/rsl_rl/unitree_g1_29dof_velocity
@@ -87,3 +91,10 @@ FSM:
     time_start: 5.2
     time_end: 25.5
 
+  Mimic_Dance1_Custom:
+    transitions:
+      Passive: LT + B.on_pressed
+      Velocity: RB + X.on_pressed
+    fps: 50
+    motion_file: config/policy/mimic/dance1_custom/params/motion.csv
+    policy_dir: config/policy/mimic/dance1_custom/

@@ -5,6 +5,7 @@
 #include "FSM/BaseState.h"
 #include "isaaclab/devices/keyboard/keyboard.h"
 #include "unitree_joystick_dsl.hpp"
+#include <map>
 
 class FSMState : public BaseState
 {
@@ -19,6 +20,17 @@ public:
         if(transitions)
         {
             auto transition_map = transitions.as<std::map<std::string, std::string>>();
+
+            // Keyboard fallback for machines without a gamepad.
+            // The original joystick transition logic remains unchanged.
+            const std::map<std::string, std::string> keyboard_transition_keys = {
+                {"Passive", "0"},
+                {"FixStand", "1"},
+                {"Velocity", "2"},
+                {"Mimic_Dance_102", "3"},
+                {"Mimic_Gangnam_Style", "4"},
+                {"Mimic_Dance1_Custom", "5"},
+            };
 
             for(auto it = transition_map.begin(); it != transition_map.end(); ++it)
             {
@@ -41,6 +53,26 @@ public:
                         fsm_id
                     )
                 );
+
+                // Add a keyboard alternative only when this transition
+                // already exists in the official FSM configuration.
+                auto key_it = keyboard_transition_keys.find(target_fsm);
+                if(key_it != keyboard_transition_keys.end())
+                {
+                    const std::string keyboard_key = key_it->second;
+
+                    registered_checks.emplace_back(
+                        std::make_pair(
+                            [keyboard_key]()->bool
+                            {
+                                return FSMState::keyboard &&
+                                       FSMState::keyboard->on_pressed &&
+                                       FSMState::keyboard->key() == keyboard_key;
+                            },
+                            fsm_id
+                        )
+                    );
+                }
             }
         }
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FSM/State_RLBase.h"
+#include <atomic>
 
 class State_Mimic : public FSMState
 {
@@ -28,6 +29,8 @@ private:
 
     std::thread policy_thread;
     bool policy_thread_running = false;
+    std::atomic<bool> policy_ready{false};
+    std::atomic<bool> initial_action_logged{false};
     std::array<float, 2> time_range_;
 };
 

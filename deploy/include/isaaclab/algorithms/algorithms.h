@@ -4,6 +4,7 @@
 #pragma once
 
 #include "onnxruntime_cxx_api.h"
+#include <cmath>
 #include <iostream>
 #include <mutex>
 
@@ -78,6 +79,27 @@ public:
         {
             const std::string name_str(input_names[i]);
             auto& input_data = obs.at(name_str);
+            if (!first_run_logged) {
+                float max_abs = 0.0f;
+                int max_index = -1;
+                int non_finite = 0;
+                for (int j = 0; j < input_data.size(); ++j) {
+                    if (!std::isfinite(input_data[j])) {
+                        spdlog::warn("ONNX input '{}' has non-finite value at index {}: {}",
+                            name_str, j, input_data[j]);
+                        ++non_finite;
+                        continue;
+                    }
+                    const float value_abs = std::fabs(input_data[j]);
+                    if (value_abs > max_abs) {
+                        max_abs = value_abs;
+                        max_index = j;
+                    }
+                }
+                spdlog::warn(
+                    "ONNX first input '{}': size {}, max abs {:.6f} at index {}, non-finite {}",
+                    name_str, input_data.size(), max_abs, max_index, non_finite);
+            }
             auto input_tensor = Ort::Value::CreateTensor<float>(memory_info, input_data.data(), input_sizes[i], input_shapes[i].data(), input_shapes[i].size());
             input_tensors.push_back(std::move(input_tensor));
         }
@@ -87,6 +109,26 @@ public:
 
         // Copy output data
         auto floatarr = output_tensor.front().GetTensorMutableData<float>();
+        if (!first_run_logged) {
+            float max_abs = 0.0f;
+            int max_index = -1;
+            int non_finite = 0;
+            for (int i = 0; i < output_shape[1]; ++i) {
+                if (!std::isfinite(floatarr[i])) {
+                    ++non_finite;
+                    continue;
+                }
+                const float value_abs = std::fabs(floatarr[i]);
+                if (value_abs > max_abs) {
+                    max_abs = value_abs;
+                    max_index = i;
+                }
+            }
+            spdlog::warn(
+                "ONNX first output: size {}, max abs {:.6f} at index {}, non-finite {}",
+                output_shape[1], max_abs, max_index, non_finite);
+            first_run_logged = true;
+        }
         std::lock_guard<std::mutex> lock(act_mtx_);
         std::memcpy(action.data(), floatarr, output_shape[1] * sizeof(float));
         return action;
@@ -100,6 +142,7 @@ private:
 
     std::vector<const char*> input_names;
     std::vector<const char*> output_names;
+    bool first_run_logged = false;
 
     std::vector<std::vector<int64_t>> input_shapes;
     std::vector<int64_t> input_sizes;

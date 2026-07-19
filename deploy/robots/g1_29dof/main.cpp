@@ -40,7 +40,9 @@ int main(int argc, char** argv)
 
     FSMState::lowcmd->msg_.mode_machine() = 5; // 29dof
     if(!FSMState::lowcmd->check_mode_machine(FSMState::lowstate)) {
-        spdlog::critical("Unmatched robot type.");
+        spdlog::critical(
+            "Unmatched robot type: controller expects mode_machine=5 (G1-29DoF), robot reports {}.",
+            static_cast<int>(FSMState::lowstate->msg_.mode_machine()));
         exit(-1);
     }
     
@@ -58,4 +60,3 @@ int main(int argc, char** argv)
     
     return 0;
 }
-

@@ -3,8 +3,19 @@
 #include "isaaclab/envs/mdp/observations/observations.h"
 #include "isaaclab/envs/mdp/actions/joint_actions.h"
 
-static Eigen::Quaternionf init_quat;
+static Eigen::Quaternionf init_quat = Eigen::Quaternionf::Identity();
+static std::atomic<bool> anchor_quat_logged{false};
 std::shared_ptr<State_Mimic::MotionLoader_> State_Mimic::motion = nullptr;
+
+static Eigen::Quaternionf normalized_quaternion(const Eigen::Quaternionf& quat)
+{
+    const float norm = quat.norm();
+    if (!std::isfinite(norm) || norm < 1.0e-6f) {
+        spdlog::error("Invalid quaternion norm {:.6g}; using identity", norm);
+        return Eigen::Quaternionf::Identity();
+    }
+    return quat.normalized();
+}
 
 Eigen::Quaternionf torso_quat_w(isaaclab::ManagerBasedRLEnv* env) {
     using G1Type = unitree::BaseArticulation<LowState_t::SharedPtr>;
@@ -91,12 +102,23 @@ REGISTER_OBSERVATION(motion_command)
 
 REGISTER_OBSERVATION(motion_anchor_ori_b)
 {
-    // auto & robot = env->robot;
-    auto real_quat_w = torso_quat_w(env);
-    auto ref_quat_w = anchor_quat_w(State_Mimic::motion);
+    const auto real_quat_raw = torso_quat_w(env);
+    const auto ref_quat_raw = anchor_quat_w(State_Mimic::motion);
+    const auto init_quat_raw = init_quat;
 
-    auto rot_ = (init_quat * ref_quat_w).conjugate() * real_quat_w;
-    auto rot = rot_.toRotationMatrix().transpose();
+    const auto real_quat_w = normalized_quaternion(real_quat_raw);
+    const auto ref_quat_w = normalized_quaternion(ref_quat_raw);
+    const auto init_quat_w = normalized_quaternion(init_quat_raw);
+    const auto relative_raw = (init_quat_w * ref_quat_w).conjugate() * real_quat_w;
+    const auto relative = normalized_quaternion(relative_raw);
+
+    if (!anchor_quat_logged.exchange(true, std::memory_order_acq_rel)) {
+        spdlog::info(
+            "Mimic quaternion norms: init={:.6g}, reference={:.6g}, robot={:.6g}, relative={:.6g}",
+            init_quat_raw.norm(), ref_quat_raw.norm(), real_quat_raw.norm(), relative_raw.norm());
+    }
+
+    const Eigen::Matrix3f rot = relative.toRotationMatrix().transpose();
 
     Eigen::Matrix<float, 6, 1> data;
     data << rot(0, 0), rot(0, 1), rot(1, 0), rot(1, 1), rot(2, 0), rot(2, 1);
@@ -160,6 +182,10 @@ State_Mimic::State_Mimic(int state_mode, std::string state_string)
 
 void State_Mimic::enter()
 {
+    policy_ready.store(false, std::memory_order_release);
+    initial_action_logged.store(false, std::memory_order_release);
+    anchor_quat_logged.store(false, std::memory_order_release);
+
     // set gain
     for (int i = 0; i < env->robot->data.joint_stiffness.size(); ++i)
     {
@@ -184,8 +210,9 @@ void State_Mimic::enter()
 
         auto ref_yaw = isaaclab::yawQuaternion(motion->root_quaternion()).toRotationMatrix();
         auto robot_yaw = isaaclab::yawQuaternion(torso_quat_w(env.get())).toRotationMatrix();
-        init_quat = robot_yaw * ref_yaw.transpose();
+        init_quat = normalized_quaternion(Eigen::Quaternionf(robot_yaw * ref_yaw.transpose()));
         motion->reset(env->robot->data, time_range_[0]);
+        anchor_quat_logged.store(false, std::memory_order_release);
         env->reset();
 
         while (policy_thread_running)
@@ -193,6 +220,40 @@ void State_Mimic::enter()
             env->robot->update();
             motion->update(env->episode_length * env->step_dt + time_range_[0]);
             env->step();
+            if (!initial_action_logged.exchange(true, std::memory_order_acq_rel)) {
+                const auto target = env->action_manager->processed_actions();
+                const auto current = env->robot->data.joint_pos;
+                float max_delta = 0.0f;
+                int max_index = -1;
+                bool targets_finite = true;
+                for (int i = 0; i < target.size(); ++i) {
+                    if (!std::isfinite(target[i])) {
+                        targets_finite = false;
+                        break;
+                    }
+                    const float delta = std::fabs(target[i] - current[i]);
+                    if (delta > max_delta) {
+                        max_delta = delta;
+                        max_index = i;
+                    }
+                }
+                if (max_index >= 0) {
+                    if (targets_finite && max_delta <= 1.5f) {
+                        spdlog::info(
+                            "Mimic safety check passed: first target max delta {:.4f} rad at policy joint {}",
+                            max_delta, max_index);
+                        policy_ready.store(true, std::memory_order_release);
+                    } else {
+                        spdlog::error(
+                            "Mimic safety hold: invalid first target or max delta {:.4f} rad; "
+                            "action output is NOT published",
+                            max_delta);
+                    }
+                } else {
+                    spdlog::error(
+                        "Mimic safety hold: no finite target delta; action output is NOT published");
+                }
+            }
 
             // Sleep
             std::this_thread::sleep_until(sleepTill);
@@ -204,6 +265,11 @@ void State_Mimic::enter()
 
 void State_Mimic::run()
 {
+    // Keep the previous state's joint targets until the first policy action is ready.
+    if (!policy_ready.load(std::memory_order_acquire)) {
+        return;
+    }
+
     auto action = env->action_manager->processed_actions();
     for(int i(0); i < env->robot->data.joint_ids_map.size(); i++) {
         lowcmd->msg_.motor_cmd()[env->robot->data.joint_ids_map[i]].q() = action[i];
